@@ -1257,6 +1257,79 @@ class ExtendedEditableTextState extends _EditableTextState {
     });
   }
 
+  static const _windowsIme =
+      OptionalMethodChannel('extended_text_field/windows_ime');
+  static ExtendedEditableTextState? _windowsImeOwner;
+  (TextInputConnection, Rect, Rect, bool)? _lastImeGeometry;
+
+  void _clearWindowsImeGeometry() {
+    if (identical(_windowsImeOwner, this)) {
+      _windowsImeOwner = null;
+      unawaited(_windowsIme.invokeMethod<void>('clearGeometry'));
+    }
+    _lastImeGeometry = null;
+  }
+
+  @override
+  void _closeInputConnectionIfNeeded() {
+    _clearWindowsImeGeometry();
+    super._closeInputConnectionIfNeeded();
+  }
+
+  @override
+  void _updateComposingRectIfNeeded() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) {
+      return super._updateComposingRectIfNeeded();
+    }
+
+    final value = widget.controller.value;
+    final composing = value.isComposingRangeValid && !value.composing.isCollapsed;
+    final range = composing ? value.composing : value.selection;
+    if (!range.isValid) return _clearWindowsImeGeometry();
+
+    final editable = renderEditable as ExtendedRenderEditable;
+    final selection = editable.getActualSelection(newRange: range);
+    if (selection == null || !selection.isValid) {
+      return _clearWindowsImeGeometry();
+    }
+
+    final rect = editable.getLocalRectForCaret(TextPosition(
+      offset: selection.start,
+      affinity: composing ? TextAffinity.downstream : value.selection.affinity,
+    ));
+    final connection = _textInputConnection!;
+    final transform = editable.getTransformTo(null);
+    final viewRect = MatrixUtils.transformRect(transform, rect);
+    final editor =
+        MatrixUtils.transformRect(transform, Offset.zero & editable.size);
+    final scale = View.of(context).devicePixelRatio;
+    if (!viewRect.isFinite ||
+        viewRect.height * scale < 1 ||
+        viewRect.isEmpty ||
+        !editor.isFinite ||
+        !editor.overlaps(viewRect)) {
+      return _clearWindowsImeGeometry();
+    }
+    connection.setComposingRect(rect);
+    Rect pixels(Rect r) => Rect.fromLTRB(
+      (r.left * scale).roundToDouble(), (r.top * scale).roundToDouble(),
+      (r.right * scale).roundToDouble(), (r.bottom * scale).roundToDouble(),
+    );
+    final caretPx = pixels(viewRect);
+    final editorPx = pixels(editor);
+    final geometry = (connection, caretPx, editorPx, composing);
+    if (_lastImeGeometry == geometry && identical(_windowsImeOwner, this)) {
+      return;
+    }
+    _lastImeGeometry = geometry;
+    _windowsImeOwner = this;
+    unawaited(_windowsIme.invokeMethod<void>('setGeometry', Int32List.fromList([
+      caretPx.left.toInt(), caretPx.top.toInt(), caretPx.right.toInt(), caretPx.bottom.toInt(),
+      editorPx.left.toInt(), editorPx.top.toInt(), editorPx.right.toInt(), editorPx.bottom.toInt(),
+      composing ? 1 : 0,
+    ])));
+  }
+
   @override
   void _updateCaretRectIfNeeded() {
     // zmtzawqlp
